@@ -23,7 +23,8 @@ parsed the way a shell would split it:
   4. each simple command's real program is found (skipping VAR=x, sudo,
      env, xargs, nohup, timeout ...) and its arguments are checked
      against rules for rm, del/erase, rd/rmdir, Remove-Item (+aliases),
-     find, git clean, git reset,
+     find, git clean, git reset. A recursive delete is blocked whether or
+     not it is forced (rm -r, rmdir /s, del /s, Remove-Item -Recurse),
   5. text handed to another interpreter (bash -c, sh -c, eval, cmd /c,
      powershell -Command, Invoke-Expression) is checked recursively with
      the same rules; text piped into an interpreter on stdin (e.g.
@@ -274,7 +275,7 @@ RAW_PATTERNS = [
     (r"\bremove-item\b", "Remove-Item"),
     (r"(^|[\s;&|(])ri\s", "ri (Remove-Item alias)"),
     (r"\s-delete\b", "find -delete"),
-    (r"\bgit\b[^;&|\n]*\bclean\b[^;&|\n]*\s-[a-z]*f", "git clean -f"),
+    (r"\bgit\b[^;&|\n]*\bclean\b", "git clean"),
     (r"\bgit\b[^;&|\n]*\breset\b[^;&|\n]*--hard", "git reset --hard"),
 ]
 
@@ -320,7 +321,7 @@ def _rm_rule(args, ps):
         if any(PS_RECURSE_RE.fullmatch(a.lower()) for a in args):
             return "recursive delete (Remove-Item -Recurse via its 'rm' alias)"
         return None
-    recursive = force = False
+    recursive = False
     for a in args:
         if a == "--":
             break
@@ -328,13 +329,12 @@ def _rm_rule(args, ps):
         if al.startswith("--"):
             if len(al) >= 3 and "--recursive".startswith(al):
                 recursive = True
-            if len(al) >= 3 and "--force".startswith(al):
-                force = True
         elif al.startswith("-") and re.fullmatch(r"-[a-z]+", al):
             recursive |= "r" in al
-            force |= "f" in al
-    if recursive and force:
-        return "recursive force delete (rm -r -f)"
+    # Recursive is the dangerous part: `rm -r dir` deletes a whole tree with
+    # no prompt whenever the files are writable, so -f is not required.
+    if recursive:
+        return "recursive delete (rm -r / -R / --recursive, with or without -f)"
     return None
 
 
@@ -396,18 +396,18 @@ def check_simple(tokens, shell, depth, raw):
             if sub == "reset" and "--hard" in (a.lower() for a in rest):
                 raise Blocked("Blocked destructive command: git reset --hard (throws away uncommitted work)")
             if sub == "clean":
-                force = dry = False
+                # Not only with -f: with clean.requireForce=false (settable
+                # per command via `git -c`), plain `git clean -d` deletes too.
+                dry = False
                 for a in rest:
                     if a == "--":
                         break
                     if a.startswith("--"):
-                        force |= a == "--force"
                         dry |= a == "--dry-run"
                     elif a.startswith("-"):
-                        force |= "f" in a[1:]
                         dry |= "n" in a[1:]
-                if force and not dry:
-                    raise Blocked("Blocked destructive command: git clean -f (deletes untracked files)")
+                if not dry:
+                    raise Blocked("Blocked destructive command: git clean (deletes untracked files; only -n / --dry-run is allowed)")
 
     # ---- text handed to another interpreter: follow it ---------------
     if name in SHELLS:

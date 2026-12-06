@@ -14,11 +14,14 @@ tools that a hook or gate script could call.
 Registered against two matcher groups that point at the same script:
 `Bash|PowerShell` (shell commands) and
 `Write|Edit|MultiEdit|NotebookEdit` (file-writing tools). Blocks:
-- Destructive deletes, in common spellings and any capitalisation:
-  `rm -rf` / `rm -r -f` / `rm --recursive --force`, `del /f /s /q`,
-  `rmdir /s /q`, `Remove-Item -Recurse` (and its aliases `ri`, `rm`,
-  `del` in PowerShell), `find -delete` / `find -exec rm -rf`,
-  `git clean -f…`, `git reset --hard`, including when wrapped in
+- Destructive deletes, in common spellings and any capitalisation.
+  Recursive deletes are blocked **with or without force**: any
+  recursive `rm` (`rm -r`, `rm -R`, `rm --recursive`, with or without
+  `-f`), `del /s` (and `del /f`, `del /q`), `rmdir /s` (with or without
+  `/q`), `Remove-Item -Recurse` with or without `-Force` (and its
+  aliases `ri`, `rm`, `del`, `rmdir` in PowerShell), `find -delete` /
+  `find -exec rm -r`, any `git clean` except `-n` / `--dry-run`, and
+  `git reset --hard`, including when wrapped in
   `sudo`/`xargs`, hidden in `$()` or backticks, or passed to
   `bash -c`, `eval`, `cmd /c` or `powershell -Command`.
 - Writes to protected files, by any write tool or by shell
@@ -84,15 +87,18 @@ confirmed live inside a Claude Code session on Windows/Git Bash.
 
 | Suite | Cases | What it covers |
 |---|---|---|
-| `tests/test_guard_destructive.sh` | 84 (58 block, 26 allow) | original cases, PowerShell/NotebookEdit coverage, delete variations, no-false-positive cases, protected files, fail-closed input |
+| `tests/test_guard_destructive.sh` | 109 (78 block, 31 allow) | original cases, PowerShell/NotebookEdit coverage, delete variations, recursive delete without force, no-false-positive cases, protected files, fail-closed input |
 | `tests/test_verify_finish.sh` | 4 | missing file, wrong content, correct content, recursion guard |
 | `tests/test_content_check.sh` | 8 | real LibreOffice conversion (skipped if not installed), missing file, hang times out, no orphan survives, launcher path with spaces, profile URL form, two helper checks |
 | `tests/test_verdict_parser.py` | 16 | naive parser proven wrong, then all three fix methods right on every case |
-| **Total** | **112** | 111 run without LibreOffice installed |
+| **Total** | **137** | 136 run without LibreOffice installed |
 
-Before/after: the new guard cases were also run against the original
-guard, which fails 50 of the 84; the new LibreOffice cases fail against
-the original `content_check.py`.
+Before/after: the current 109 guard cases were also run against older
+guards (via `GUARD_HOOK`). The previous guard (12863e6) fails 13 of the
+109, all of them recursive deletes it let through because they weren't
+forced (`rm -r`, `rm -R`, `rm --recursive`, `git clean -d`, …). The
+original guard (8f84933) fails 69 of the 109. The new LibreOffice cases
+fail against the original `content_check.py`.
 
 ## How to run the tests
 
@@ -102,6 +108,10 @@ bash tests/test_verify_finish.sh
 bash tests/test_content_check.sh
 python tests/test_verdict_parser.py
 python tests/fixtures/demo_naive_timeout_fails.py  # shows the bug the fix prevents
+
+# the same guard cases against an older guard, for a before/after check:
+git show 12863e6:.claude/hooks/guard_destructive.py > /tmp/guard_prev.py
+GUARD_HOOK=/tmp/guard_prev.py bash tests/test_guard_destructive.sh
 ```
 
 Use `python`, not `python3`: on Windows `python3` is often the Microsoft
@@ -145,9 +155,9 @@ to delete or overwrite a file. Known gaps:
 - When text is piped into an interpreter (`echo … | sh`, `bash <<EOF`),
   the guard can't follow it, so it falls back to a conservative scan of
   the whole command and may block harmless ones.
-- By policy `rm -r` without `-f` is allowed (only recursive+force is
-  blocked), and copying *from* a protected file (`cp .env backup`) is
-  blocked along with copying *to* one.
+- Copying *from* a protected file (`cp .env backup`) is blocked along
+  with copying *to* one, and `del /f` or `del /q` on a single file is
+  blocked even though it isn't recursive.
 
 For real protection, combine hooks with Claude Code's permission rules
 and a sandbox. Other things I'd still want to harden:

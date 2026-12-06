@@ -8,7 +8,9 @@
 # MSYS_NO_PATHCONV stops Git Bash from rewriting "/project/.env"-style
 # arguments into Windows paths on their way into native Python.
 
-HOOK="$(cd "$(dirname "$0")/.." && pwd)/.claude/hooks/guard_destructive.py"
+# GUARD_HOOK=path/to/other_guard.py runs the same cases against another
+# version of the guard (used for the before/after comparison).
+HOOK="${GUARD_HOOK:-$(cd "$(dirname "$0")/.." && pwd)/.claude/hooks/guard_destructive.py}"
 PASS=0
 FAIL=0
 
@@ -67,7 +69,6 @@ bash_case  "sudo rm -rf / blocked"                   'sudo rm -rf /' block
 bash_case  "VAR=x rm -rf blocked"                    'LANG=C rm -rf build' block
 bash_case  "xargs rm -rf blocked"                    'find . -name "*.tmp" | xargs rm -rf' block
 bash_case  "rm one file allowed"                     'rm notes.txt' allow
-bash_case  "rm -r without -f allowed (policy: needs both)" 'rm -r build' allow
 bash_case  "DEL /F /S /Q (caps) blocked"             'DEL /F /S /Q x' block
 bash_case  "cmd //c del /f blocked"                  'cmd //c del /f x' block
 bash_case  "cmd //c rmdir /s /q blocked"             'cmd //c rmdir /s /q build' block
@@ -91,6 +92,34 @@ bash_case  "rm -rf in \$() inside double quotes blocked" 'echo "result: $(rm -rf
 bash_case  "text piped into sh blocked"              'echo "rm -rf build" | sh' block
 bash_case  "heredoc fed to bash blocked"             $'bash <<\'EOF\'\nrm -rf build\nEOF' block
 bash_case  "rm -rf after a # inside a word blocked"  'echo a#b; rm -rf build' block
+
+echo "# 2b. recursive delete is blocked with or without force"
+bash_case  "rm -r (no -f) blocked"                   'rm -r build' block
+bash_case  "rm -R (no -f) blocked"                   'rm -R build' block
+bash_case  "rm --recursive (no --force) blocked"     'rm --recursive build' block
+bash_case  "rm --rec (abbreviated) blocked"          'rm --rec build' block
+bash_case  "rm -rv blocked"                          'rm -rv build' block
+bash_case  "rm -i -r blocked"                        'rm -i -r build' block
+bash_case  "sudo rm -r blocked"                      'sudo rm -r /var/app' block
+bash_case  "xargs rm -R blocked"                     'ls -d */ | xargs rm -R' block
+bash_case  "find -exec rm -r blocked"                'find . -type d -name cache -exec rm -r {} +' block
+bash_case  "bash -c \"rm -r\" blocked"               'bash -c "rm -r build"' block
+bash_case  "rm -r in \$() blocked"                   'echo $(rm -r build)' block
+bash_case  "rm -f one file allowed (force, not recursive)" 'rm -f notes.txt' allow
+bash_case  "rm -d empty dir allowed"                 'rm -d emptydir' allow
+bash_case  "cmd /c rmdir /s (no /q) blocked"         'cmd /c rmdir /s build' block
+bash_case  "cmd //c rd /S (no /q) blocked"           'cmd //c rd /S build' block
+bash_case  "cmd /c del /s (no /f /q) blocked"        'cmd /c del /s *.tmp' block
+bash_case  "DEL /S (caps, no /f) blocked"            'DEL /S x' block
+bash_case  "cmd /c del one file allowed"             'cmd /c del notes.txt' allow
+ps_case    "PowerShell: Remove-Item -Recurse (no -Force) blocked" 'Remove-Item -Recurse build' block
+ps_case    "PowerShell: rmdir -Recurse (alias, no -Force) blocked" 'rmdir build -Recurse' block
+ps_case    "PowerShell: rm -r (alias, no -Force) blocked" 'rm -r build' block
+ps_case    "PowerShell: Remove-Item -Force one file allowed" 'Remove-Item -Force notes.txt' allow
+bash_case  "git clean -d (no -f) blocked"            'git clean -d' block
+bash_case  "git -c clean.requireForce=false clean -dx blocked" 'git -c clean.requireForce=false clean -dx' block
+bash_case  "git clean -nd (dry run) allowed"         'git clean -nd' allow
+bash_case  "git clean --dry-run allowed"             'git clean --dry-run -d' allow
 
 echo "# 3. no false positives for text that only mentions rm -rf"
 bash_case  "echo \"never run rm -rf\" allowed"       'echo "never run rm -rf"' allow
