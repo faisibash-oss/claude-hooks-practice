@@ -1,0 +1,3 @@
+# Bash scripts must keep LF line endings: with core.autocrlf=true on
+# Windows, a CRLF checkout makes Git Bash fail with "$'\r': command not found".
+*.sh eol=lf
