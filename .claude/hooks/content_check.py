@@ -25,11 +25,52 @@ file size, real PDF header), not just "did a file with the right name
 appear."
 """
 import os
+import pathlib
+import shlex
 import shutil
 import signal
 import subprocess
 import sys
 import tempfile
+
+
+def _profile_url(profile_dir: str) -> str:
+    """
+    Turn a directory into the file URL LibreOffice expects for
+    -env:UserInstallation.
+
+    Building it by hand as "file://" + path is wrong on Windows: it gives
+    "file://C:\\Users\\..." (the drive letter lands where a host name goes,
+    with backslashes), which is not a valid file URL, so LibreOffice can
+    silently ignore it and fall back to the SHARED default profile -- the
+    exact lock contention this module exists to avoid. pathlib produces the
+    proper form on every OS: "file:///C:/Users/..." on Windows,
+    "file:///tmp/..." on POSIX, with spaces percent-encoded as %20.
+    """
+    return pathlib.Path(os.path.abspath(profile_dir)).as_uri()
+
+
+def _launcher_argv(soffice_bin) -> list:
+    """
+    Turn the soffice_bin setting into an argv list, without breaking paths
+    that contain spaces (e.g. C:\\Program Files\\LibreOffice\\program\\soffice.exe).
+
+    - A list/tuple is used as-is.
+    - A string that is itself an existing file or a command on PATH is ONE
+      program, even if it contains spaces -- never split it.
+    - Anything else is a small command line (e.g. 'python fake.py', or
+      '"C:/Program Files/x/soffice.exe" --flag') and is split respecting
+      quotes. On Windows, shlex runs in non-POSIX mode so backslashes in
+      paths survive, and the surrounding quotes are then removed.
+    """
+    if isinstance(soffice_bin, (list, tuple)):
+        return list(soffice_bin)
+    if os.path.isfile(soffice_bin) or shutil.which(soffice_bin):
+        return [soffice_bin]
+    parts = shlex.split(soffice_bin, posix=(os.name != "nt"))
+    if os.name == "nt":
+        parts = [p[1:-1] if len(p) >= 2 and p[0] == p[-1] and p[0] in "\"'" else p for p in parts]
+    return parts
 
 
 def _kill_process_tree(proc: subprocess.Popen) -> None:
@@ -63,8 +104,8 @@ def convert_to_pdf(input_path: str, timeout_seconds: int = 60, soffice_bin: str 
     profile_dir = tempfile.mkdtemp(prefix="soffice_profile_")
     outdir = tempfile.mkdtemp(prefix="soffice_convert_")
 
-    cmd = soffice_bin.split() + [
-        f"-env:UserInstallation=file://{profile_dir}",
+    cmd = _launcher_argv(soffice_bin) + [
+        f"-env:UserInstallation={_profile_url(profile_dir)}",
         "--headless",
         "--invisible",
         "--nologo",

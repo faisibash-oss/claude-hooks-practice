@@ -102,6 +102,86 @@ fi
 unset FAKE_SOFFICE_PIDFILE
 rm -rf "$TMPDIR"
 
+# --- Case 5: profile URL is a proper file:/// URL and launcher paths may contain spaces ---
+# A fake soffice inside a folder WITH A SPACE, given as a quoted command
+# line. It exits 3 unless -env:UserInstallation is a usable file:/// URL
+# pointing at a real directory. Before the fix this failed twice over:
+# the launcher string was split on whitespace, and on Windows the URL was
+# built as "file://C:\...".
+TMPDIR=$(mktemp -d)
+mkdir -p "$TMPDIR/Program Files/Fake Office"
+cp "$FIXTURES/fake_soffice_ok.py" "$TMPDIR/Program Files/Fake Office/soffice.py"
+echo "a document in a folder with spaces" > "$TMPDIR/Program Files/my doc.txt"
+PY_EXE=$(python -c "import sys; print(sys.executable)")
+LAUNCHER="\"$PY_EXE\" \"$(to_winpath "$TMPDIR/Program Files/Fake Office/soffice.py")\""
+
+python "$HOOK_DIR/content_check.py" "$(to_winpath "$TMPDIR/Program Files/my doc.txt")" 20 "$LAUNCHER"
+code=$?
+if [ "$code" -eq 0 ]; then
+  echo "PASS: launcher path with spaces runs, and gets a valid file:/// profile URL"
+  PASS=$((PASS+1))
+else
+  echo "FAIL: conversion via fake soffice in a spaced path failed (exit $code)"
+  FAIL=$((FAIL+1))
+fi
+rm -rf "$TMPDIR"
+
+# --- Case 5b: profile URL alone (no spaces anywhere) ---
+# Same fake soffice, but in a folder with NO spaces, so the only thing that
+# can fail is the profile URL. On Windows the old "file://C:\..." form fails
+# this case; the pathlib form passes. (On Linux both forms happen to be valid.)
+TMPDIR=$(mktemp -d)
+cp "$FIXTURES/fake_soffice_ok.py" "$TMPDIR/soffice_ok.py"
+echo "plain document" > "$TMPDIR/plain.txt"
+python "$HOOK_DIR/content_check.py" "$(to_winpath "$TMPDIR/plain.txt")" 20 "python $(to_winpath "$TMPDIR/soffice_ok.py")"
+code=$?
+if [ "$code" -eq 0 ]; then
+  echo "PASS: fake soffice accepts the profile URL (proper file:/// form)"
+  PASS=$((PASS+1))
+else
+  echo "FAIL: fake soffice rejected the profile URL (exit $code)"
+  FAIL=$((FAIL+1))
+fi
+rm -rf "$TMPDIR"
+
+# --- Case 6: direct checks of the two helpers ---
+# _profile_url must give file:///... that round-trips back to the same
+# directory (spaces included); _launcher_argv must keep an existing
+# executable path with spaces as ONE argument, not split it.
+TMPDIR=$(mktemp -d)
+mkdir -p "$TMPDIR/dir with space"
+touch "$TMPDIR/dir with space/soffice.exe"
+helper_out=$(python - "$(to_winpath "$HOOK_DIR")" "$(to_winpath "$TMPDIR/dir with space")" <<'PYEOF'
+import os, sys, urllib.parse, urllib.request
+sys.path.insert(0, sys.argv[1])
+from content_check import _profile_url, _launcher_argv
+d = os.path.abspath(sys.argv[2])
+url = _profile_url(d)
+parsed = urllib.parse.urlparse(url)
+back = urllib.request.url2pathname(parsed.path)
+ok_url = url.startswith("file:///") and parsed.netloc == "" and os.path.normcase(back) == os.path.normcase(d) and "%20" in url
+exe = os.path.join(d, "soffice.exe")
+ok_argv = _launcher_argv(exe) == [exe]
+print("url_ok" if ok_url else f"url_bad {url}")
+print("argv_ok" if ok_argv else f"argv_bad {_launcher_argv(exe)}")
+PYEOF
+)
+if echo "$helper_out" | grep -q '^url_ok$'; then
+  echo "PASS: _profile_url gives file:///... that round-trips to the same folder (spaces as %20)"
+  PASS=$((PASS+1))
+else
+  echo "FAIL: _profile_url -- $helper_out"
+  FAIL=$((FAIL+1))
+fi
+if echo "$helper_out" | grep -q '^argv_ok$'; then
+  echo "PASS: _launcher_argv keeps an executable path with spaces as one argument"
+  PASS=$((PASS+1))
+else
+  echo "FAIL: _launcher_argv -- $helper_out"
+  FAIL=$((FAIL+1))
+fi
+rm -rf "$TMPDIR"
+
 echo ""
 echo "$PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]
